@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ajedrez Crush - Single File Edition</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" />
+    <!-- Tone.js for audio -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700&display=swap');
+      body {
+        font-family: 'Merriweather', serif;
+      }
+    </style>
+  <script type="importmap">
+{
+  "imports": {
+    "react-dom/client": "https://esm.sh/react-dom/client",
+    "react": "https://esm.sh/react"
+  }
+}
+</script>
+</head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+        import React from 'react';
+        import ReactDOM from 'react-dom/client';
+
+        // --- CONSTANTS ---
+        const BOARD_SIZE = 8;
+        const INITIAL_MOVES = 25;
+        const TARGET_SCORE = 1000;
+        const HINT_PENALTY = 50;
+        const MATCH_3_SCORES = {
+            Pawn: 30,
+            Knight: 90,
+            Bishop: 90,
+            Rook: 150,
+            Queen: 300,
+            King: 500,
+        };
+        const PALETTES = {
+            Classic: { name: "Clásico (Azul/Gris)", light: '#d1d5db', dark: '#3b82f6', accent: '#10b981' },
+            Dark: { name: "Oscuro (Rojo/Morado)", light: '#880808', dark: '#4A0E4B', accent: '#C026D3' },
+            Retro: { name: "Retro Crema/Marrón", light: '#f5f5dc', dark: '#a0522d', accent: '#ffac1c' },
+            HighContrast: { name: "Alto Contraste (Blanco/Negro)", light: '#ffffff', dark: '#2d3748', accent: '#ff0000' }
+        };
+        const PIECE_SETS = {
+            Solid: { name: "Clásico (B/N)", type: 'icon', content: { Rook: 'fas fa-chess-rook', Knight: 'fas fa-chess-knight', Bishop: 'fas fa-chess-bishop', Queen: 'fas fa-chess-queen', King: 'fas fa-chess-king', Pawn: 'fas fa-chess-pawn' }, pieceColors: { light: '#ffffff', dark: '#000000' } },
+            Gradient: { name: "Diferente Estilo (Azul/Naranja)", type: 'icon', content: { Rook: 'fas fa-chess-rook', Knight: 'fas fa-chess-knight', Bishop: 'fas fa-chess-bishop', Queen: 'fas fa-chess-queen', King: 'fas fa-chess-king', Pawn: 'fas fa-chess-pawn' }, pieceColors: { light: '#3b82f6', dark: '#f97316' } },
+            Emoji: { name: "Símbolos (Emoji)", type: 'text', content: { Rook: '♜', Knight: '♞', Bishop: '♝', Queen: '♛', King: '♚', Pawn: '♟' }, pieceColors: { light: '#ffff00', dark: '#7c3aed' } }
+        };
+
+        // --- SOUND SERVICE ---
+        let isAudioInitialized = false;
+        const successSynth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "square" }, envelope: { attack: 0.005, decay: 0.1, sustain: 0.1, release: 0.5 } }).toDestination();
+        const failureSynth = new Tone.Synth({ oscillator: { type: "triangle" }, envelope: { attack: 0.01, decay: 0.1, sustain: 0.0, release: 0.1 } }).toDestination();
+        const hintSynth = new Tone.Synth({ oscillator: { type: "sine" }, envelope: { attack: 0.01, decay: 0.2, sustain: 0.1, release: 0.3 } }).toDestination();
+        const initializeAudio = async () => {
+            if (!isAudioInitialized) {
+                await Tone.start();
+                isAudioInitialized = true;
+            }
+        };
+        const playSuccessSound = () => { initializeAudio(); successSynth.triggerAttackRelease(["C5", "E5", "G5"], "8n"); };
+        const playFailureSound = () => { initializeAudio(); failureSynth.triggerAttackRelease("C3", "16n"); };
+        const playHintSound = () => { initializeAudio(); hintSynth.triggerAttackRelease("G4", "8n"); };
+
+        // --- COMPONENTS ---
+
+        const Piece = ({ data }) => {
+            const baseClasses = "text-4xl absolute transition-transform duration-200 ease-out";
+            const textClasses = "font-black leading-none text-[2.2rem]";
+            if (data.displayType === 'icon') {
+                return React.createElement('i', { className: `${baseClasses} ${data.content}`, style: { color: data.color } });
+            }
+            return React.createElement('div', { className: `${baseClasses} ${textClasses}`, style: { color: data.color } }, data.content);
+        };
+
+        const Cell = ({ x, y, pieceData, isDark, isSelected, isHinted, onClick }) => {
+            const bgColor = isDark ? 'var(--board-dark)' : 'var(--board-light)';
+            let selectionClasses = '';
+            if (isSelected) {
+                selectionClasses = 'ring-4 ring-yellow-400 ring-inset';
+            } else if (isHinted) {
+                selectionClasses = 'animate-pulse ring-4 ring-magenta-500 ring-inset';
+            }
+            return React.createElement('div', {
+                className: `w-full h-full flex items-center justify-center cursor-pointer relative transition-shadow duration-300 ${selectionClasses}`,
+                style: { backgroundColor: bgColor },
+                onClick: () => onClick(x, y),
+            }, pieceData && React.createElement(Piece, { data: pieceData }));
+        };
+        
+        const GameBoard = ({ board, pieces, selectedPiece, hintedCells, floatingTexts, onCellClick }) => {
+            return React.createElement('div', { className: "relative" },
+                React.createElement('div', {
+                    className: "grid w-full max-w-[500px] aspect-square border-8 rounded-lg shadow-lg",
+                    style: {
+                        gridTemplateColumns: `repeat(${board.length}, 1fr)`,
+                        borderColor: 'var(--accent-color)',
+                        boxShadow: '0 0 15px rgba(255, 255, 255, 0.2)'
+                    }
+                }, board.map((row, y) =>
+                    row.map((pieceIndex, x) => {
+                        const isSelected = selectedPiece?.x === x && selectedPiece?.y === y;
+                        const isHinted = hintedCells?.some(cell => cell.x === x && cell.y === y) ?? false;
+                        return React.createElement(Cell, {
+                            key: `${x}-${y}`, x, y,
+                            pieceData: pieceIndex !== null ? pieces[pieceIndex] : null,
+                            isDark: (x + y) % 2 === 0,
+                            isSelected, isHinted,
+                            onClick: onCellClick,
+                        });
+                    })
+                )),
+                floatingTexts.map(text => React.createElement('div', {
+                    key: text.id,
+                    className: `absolute text-2xl font-bold pointer-events-none drop-shadow-lg animate-float-up ${text.color}`,
+                    style: {
+                        left: `calc(${(text.x + 0.5) * 100 / board.length}%)`,
+                        top: `calc(${(text.y + 0.5) * 100 / board.length}%)`,
+                        transform: 'translateX(-50%)',
+                    }
+                }, text.text))
+            );
+        };
+        
+        const GameModal = ({ gameState, score, movesLeft, onButtonClick }) => {
+            if (gameState === 'playing') return null;
+            const content = {
+                instructions: { title: 'Instrucciones', message: '¡Bienvenido a Ajedrez Crush! Intercambia dos piezas adyacentes para crear una línea de 3 o más piezas idénticas (horizontal, vertical o diagonal).', objective: `Alcanza una puntuación de <strong>${TARGET_SCORE}</strong> con <strong>${INITIAL_MOVES}</strong> movimientos.`, buttonText: 'Jugar' },
+                win: { title: '¡GANASTE!', message: `¡Felicidades! Superaste el objetivo con una puntuación de <strong>${score}</strong> y te quedaron <strong>${movesLeft}</strong> movimientos.`, objective: '¿Te atreves a intentarlo de nuevo?', buttonText: 'Reiniciar Nivel' },
+                lose: { title: '¡FIN DEL JUEGO!', message: `Te quedaste sin movimientos. Puntuación final: <strong>${score}</strong>. Necesitas ${TARGET_SCORE} puntos.`, objective: '¡Mejor suerte la próxima vez!', buttonText: 'Intentar de Nuevo' },
+            }[gameState];
+
+            return React.createElement('div', { className: "fixed inset-0 bg-gray-900 bg-opacity-90 flex items-center justify-center z-50 backdrop-blur-sm" },
+                React.createElement('div', { className: "bg-gray-700 text-white p-6 md:p-8 rounded-xl shadow-2xl text-center max-w-md w-11/12 mx-auto animate-fade-in" },
+                    React.createElement('h2', { className: "text-3xl md:text-4xl font-bold mb-4", style: { color: 'var(--accent-color)' } }, content.title),
+                    React.createElement('p', { className: "mb-4 text-gray-300", dangerouslySetInnerHTML: { __html: content.message } }),
+                    React.createElement('p', { className: "mb-6 text-gray-300", dangerouslySetInnerHTML: { __html: content.objective } }),
+                    React.createElement('button', { onClick: onButtonClick, className: "bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 px-8 rounded-lg text-lg transition-transform transform hover:scale-105" }, content.buttonText)
+                ),
+                React.createElement('style', null, `
+                    @keyframes fade-in { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
+                    .animate-fade-in { animation: fade-in 0.3s ease-out forwards; }
+                `)
+            );
+        };
+        
+        // --- MAIN APP COMPONENT ---
+
+        const App = () => {
+            const { useState, useEffect, useCallback, useMemo } = React;
+
+            const [board, setBoard] = useState([]);
+            const [score, setScore] = useState(0);
+            const [displayedScore, setDisplayedScore] = useState(0);
+            const [movesLeft, setMovesLeft] = useState(INITIAL_MOVES);
+            const [selectedPiece, setSelectedPiece] = useState(null);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [soundEnabled, setSoundEnabled] = useState(false);
+            const [gameState, setGameState] = useState('instructions');
+            const [hintedCells, setHintedCells] = useState(null);
+            const [floatingTexts, setFloatingTexts] = useState([]);
+            const [currentPaletteKey, setCurrentPaletteKey] = useState('Classic');
+            const [currentPieceSetKey, setCurrentPieceSetKey] = useState('Solid');
+
+            const activePieces = useMemo(() => {
+                const pieceSet = PIECE_SETS[currentPieceSetKey];
+                const pieces = [];
+                const types = ['Rook', 'Knight', 'Bishop', 'Queen', 'King', 'Pawn'];
+                types.forEach(type => pieces.push({ type: `${type}_D`, content: pieceSet.content[type], color: pieceSet.pieceColors.dark, displayType: pieceSet.type }));
+                types.forEach(type => pieces.push({ type: `${type}_L`, content: pieceSet.content[type], color: pieceSet.pieceColors.light, displayType: pieceSet.type }));
+                return pieces;
+            }, [currentPieceSetKey]);
+
+            useEffect(() => {
+                const palette = PALETTES[currentPaletteKey];
+                const root = document.documentElement;
+                root.style.setProperty('--board-light', palette.light);
+                root.style.setProperty('--board-dark', palette.dark);
+                root.style.setProperty('--accent-color', palette.accent);
+            }, [currentPaletteKey]);
+
+            useEffect(() => {
+                if (displayedScore === score) return;
+                const interval = setInterval(() => {
+                    setDisplayedScore(prev => {
+                        const diff = score - prev;
+                        if (Math.abs(diff) < 1) {
+                            clearInterval(interval);
+                            return score;
+                        }
+                        const newScore = prev + diff * 0.1;
+                        return diff > 0 ? Math.min(newScore, score) : Math.max(newScore, score);
+                    });
+                }, 20);
+                return () => clearInterval(interval);
+            }, [score, displayedScore]);
+
+            const findAndGroupMatches = useCallback((currentBoard) => {
+                const allMatchesMap = {};
+                const groups = [];
+                const visited = {};
+                for (let y = 0; y < BOARD_SIZE; y++) {
+                    for (let x = 0; x < BOARD_SIZE; x++) {
+                        const pieceIndex = currentBoard[y][x];
+                        if (pieceIndex === null) continue;
+                        const directions = [ { dx: 1, dy: 0 }, { dx: 0, dy: 1 }, { dx: 1, dy: 1 }, { dx: 1, dy: -1 } ];
+                        directions.forEach(({ dx, dy }) => {
+                            if (visited[`${y}-${x}-${dx}-${dy}`]) return;
+                            const line = [{ x, y }];
+                            for (let i = 1; ; i++) {
+                                const nextX = x + dx * i;
+                                const nextY = y + dy * i;
+                                if (nextX >= BOARD_SIZE || nextY >= BOARD_SIZE || nextY < 0 || currentBoard[nextY]?.[nextX] !== pieceIndex) break;
+                                line.push({ x: nextX, y: nextY });
+                            }
+                            if (line.length >= 3) {
+                                groups.push(line);
+                                line.forEach(cell => {
+                                    allMatchesMap[`${cell.x},${cell.y}`] = cell;
+                                    visited[`${cell.y}-${cell.x}-${dx}-${dy}`] = true;
+                                });
+                            }
+                        });
+                    }
+                }
+                return { allMatches: Object.values(allMatchesMap), groups };
+            }, []);
+
+            const checkCellForMatches = (x, y, currentBoard) => {
+                const pieceIndex = currentBoard[y][x];
+                if (pieceIndex === null) return [];
+                let allMatches = [];
+                // Horizontal, Vertical, Diagonals
+                const directions = [[1,0], [0,1], [1,1], [1,-1]];
+                directions.forEach(([dx, dy]) => {
+                    let line = [{x, y}];
+                    // Backward
+                    for(let i=1; ; i++) {
+                        const nx = x - i*dx; const ny = y - i*dy;
+                        if(nx<0 || ny<0 || nx>=BOARD_SIZE || ny>=BOARD_SIZE || currentBoard[ny][nx] !== pieceIndex) break;
+                        line.unshift({x:nx, y:ny});
+                    }
+                    // Forward
+                    for(let i=1; ; i++) {
+                        const nx = x + i*dx; const ny = y + i*dy;
+                        if(nx<0 || ny<0 || nx>=BOARD_SIZE || ny>=BOARD_SIZE || currentBoard[ny][nx] !== pieceIndex) break;
+                        line.push({x:nx, y:ny});
+                    }
+                    if(line.length >= 3) allMatches.push(...line);
+                });
+                const uniqueMatches = [...new Map(allMatches.map(item => [`${item.x},${item.y}`, item])).values()];
+                return uniqueMatches;
+            };
+
+            const initGame = useCallback(() => {
+                const newBoard = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
+                for (let y = 0; y < BOARD_SIZE; y++) {
+                    for (let x = 0; x < BOARD_SIZE; x++) {
+                        let pieceIndex;
+                        do {
+                            pieceIndex = Math.floor(Math.random() * activePieces.length);
+                            newBoard[y][x] = pieceIndex;
+                        } while (checkCellForMatches(x, y, newBoard).length > 0);
+                    }
+                }
+                setBoard(newBoard);
+                setScore(0);
+                setDisplayedScore(0);
+                setMovesLeft(INITIAL_MOVES);
+                setSelectedPiece(null);
+                setHintedCells(null);
+                setIsProcessing(false);
+                setFloatingTexts([]);
+                setGameState('playing');
+            }, [activePieces]);
+
+            const processMove = useCallback(async (boardAfterSwap) => {
+                setIsProcessing(true);
+                let currentBoard = boardAfterSwap;
+                let totalScoreGained = 0;
+                let comboCount = 0;
+                while (true) {
+                    const { allMatches, groups } = findAndGroupMatches(currentBoard);
+                    if (allMatches.length === 0) break;
+                    comboCount++;
+                    if(soundEnabled) playSuccessSound();
+                    let turnScore = 0;
+                    groups.forEach(group => {
+                        const len = group.length;
+                        const firstPieceCoords = group[0];
+                        const pieceIndex = currentBoard[firstPieceCoords.y]?.[firstPieceCoords.x];
+                        if (pieceIndex !== null && pieceIndex !== undefined) {
+                            const pieceData = activePieces[pieceIndex];
+                            const baseType = pieceData.type.split('_')[0];
+                            const match3Score = MATCH_3_SCORES[baseType] || 30;
+                            turnScore += Math.round((match3Score / 3) * len);
+                        }
+                    });
+                    totalScoreGained += turnScore;
+                    const avgX = allMatches.reduce((sum, c) => sum + c.x, 0) / allMatches.length;
+                    const avgY = allMatches.reduce((sum, c) => sum + c.y, 0) / allMatches.length;
+                    const scoreTextId = Date.now();
+                    setFloatingTexts(prev => [...prev, {id: scoreTextId, text: `+${turnScore}`, x: avgX, y: avgY, color: 'text-yellow-300'}]);
+                    setTimeout(() => setFloatingTexts(prev => prev.filter(t => t.id !== scoreTextId)), 1500);
+
+                    if (comboCount > 1) {
+                        const comboTextId = Date.now() + 1;
+                        setFloatingTexts(prev => [...prev, {id: comboTextId, text: `Combo x${comboCount}!`, x: avgX, y: avgY - 0.7, color: 'text-purple-400'}]);
+                        setTimeout(() => setFloatingTexts(prev => prev.filter(t => t.id !== comboTextId)), 1500);
+                    }
+
+                    const boardAfterClear = currentBoard.map(row => [...row]);
+                    allMatches.forEach(m => { boardAfterClear[m.y][m.x] = null; });
+                    setBoard(boardAfterClear);
+                    await new Promise(r => setTimeout(r, 300));
+
+                    const boardAfterDrop = boardAfterClear.map(row => [...row]);
+                    for (let x = 0; x < BOARD_SIZE; x++) {
+                        let emptySpots = 0;
+                        for (let y = BOARD_SIZE - 1; y >= 0; y--) {
+                            if (boardAfterDrop[y][x] === null) emptySpots++;
+                            else if (emptySpots > 0) {
+                                boardAfterDrop[y + emptySpots][x] = boardAfterDrop[y][x];
+                                boardAfterDrop[y][x] = null;
+                            }
+                        }
+                    }
+                    setBoard(boardAfterDrop);
+                    await new Promise(r => setTimeout(r, 200));
+
+                    const boardAfterRefill = boardAfterDrop.map(row => [...row]);
+                    for (let y = 0; y < BOARD_SIZE; y++) {
+                        for (let x = 0; x < BOARD_SIZE; x++) {
+                            if (boardAfterRefill[y][x] === null) {
+                                boardAfterRefill[y][x] = Math.floor(Math.random() * activePieces.length);
+                            }
+                        }
+                    }
+                    setBoard(boardAfterRefill);
+                    await new Promise(r => setTimeout(r, 200));
+                    currentBoard = boardAfterRefill;
+                }
+                setScore(prev => prev + totalScoreGained);
+                setIsProcessing(false);
+            }, [findAndGroupMatches, soundEnabled, activePieces]);
+
+            const handleCellClick = useCallback(async (x, y) => {
+                if (isProcessing || gameState !== 'playing') return;
+                if (hintedCells) setHintedCells(null);
+                if (selectedPiece) {
+                    if (selectedPiece.x === x && selectedPiece.y === y) {
+                        setSelectedPiece(null);
+                        return;
+                    }
+                    const isAdjacent = Math.abs(selectedPiece.x - x) + Math.abs(selectedPiece.y - y) === 1;
+                    if (isAdjacent) {
+                        const tempBoard = board.map(r => [...r]);
+                        [tempBoard[selectedPiece.y][selectedPiece.x], tempBoard[y][x]] = [tempBoard[y][x], tempBoard[selectedPiece.y][selectedPiece.x]];
+                        const matchesAfterSwap = findAndGroupMatches(tempBoard);
+                        setBoard(tempBoard);
+                        setMovesLeft(prev => prev - 1);
+                        setSelectedPiece(null);
+                        if (matchesAfterSwap.allMatches.length > 0) {
+                            await processMove(tempBoard);
+                        } else {
+                            if(soundEnabled) playFailureSound();
+                            await new Promise(r => setTimeout(r, 300));
+                            setBoard(board);
+                        }
+                    } else {
+                        setSelectedPiece({ x, y });
+                    }
+                } else {
+                    setSelectedPiece({ x, y });
+                }
+            }, [isProcessing, gameState, hintedCells, selectedPiece, board, findAndGroupMatches, processMove, soundEnabled]);
+            
+            const checkGameStatus = useCallback(() => {
+                if (gameState !== 'playing') return;
+                if (score >= TARGET_SCORE) setGameState('win');
+                else if (movesLeft <= 0) setGameState('lose');
+            }, [score, movesLeft, gameState]);
+
+            useEffect(() => { checkGameStatus(); }, [score, movesLeft, checkGameStatus]);
+
+            const findValidMove = useCallback(() => {
+                for (let y = 0; y < BOARD_SIZE; y++) {
+                    for (let x = 0; x < BOARD_SIZE; x++) {
+                        if (x < BOARD_SIZE - 1) {
+                            const tempBoard = board.map(r => [...r]);
+                            [tempBoard[y][x], tempBoard[y][x+1]] = [tempBoard[y][x+1], tempBoard[y][x]];
+                            if (findAndGroupMatches(tempBoard).allMatches.length > 0) return [{x,y}, {x:x+1,y}];
+                        }
+                        if (y < BOARD_SIZE - 1) {
+                            const tempBoard = board.map(r => [...r]);
+                            [tempBoard[y][x], tempBoard[y+1][x]] = [tempBoard[y+1][x], tempBoard[y][x]];
+                            if (findAndGroupMatches(tempBoard).allMatches.length > 0) return [{x,y}, {x,y:y+1}];
+                        }
+                    }
+                }
+                return null;
+            }, [board, findAndGroupMatches]);
+
+            const showHint = () => {
+                if(isProcessing || gameState !== 'playing') return;
+                const move = findValidMove();
+                if (move) {
+                    if(soundEnabled) playHintSound();
+                    setScore(prev => Math.max(0, prev - HINT_PENALTY));
+                    setHintedCells(move);
+                }
+            };
+            
+            const toggleSound = () => setSoundEnabled(prev => !prev);
+            
+            const mainContent = React.createElement('div', { className: "w-full max-w-xl bg-gray-700 rounded-xl shadow-2xl p-4 sm:p-6 flex flex-col gap-4" },
+                React.createElement('h1', { className: "text-3xl sm:text-4xl font-bold text-center", style: { color: 'var(--accent-color)', textShadow: '2px 2px 4px #000' } }, "Ajedrez Crush"),
+                React.createElement('div', { className: "grid grid-cols-2 sm:grid-cols-5 gap-3 text-sm" },
+                    React.createElement('div', { className: "flex flex-col gap-1" },
+                        React.createElement('label', { htmlFor: "colorPalette", className: "text-xs text-gray-400" }, "Paleta"),
+                        React.createElement('select', { id: "colorPalette", value: currentPaletteKey, onChange: e => setCurrentPaletteKey(e.target.value), className: "bg-gray-800 border-2 border-gray-600 rounded-md p-2 focus:outline-none focus:ring-2 h-10" },
+                            Object.entries(PALETTES).map(([key, p]) => React.createElement('option', { key, value: key }, p.name))
+                        )
+                    ),
+                    React.createElement('div', { className: "flex flex-col gap-1" },
+                        React.createElement('label', { htmlFor: "pieceSet", className: "text-xs text-gray-400" }, "Set"),
+                        React.createElement('select', { id: "pieceSet", value: currentPieceSetKey, onChange: e => { setCurrentPieceSetKey(e.target.value); setGameState('instructions'); }, className: "bg-gray-800 border-2 border-gray-600 rounded-md p-2 focus:outline-none focus:ring-2 h-10" },
+                            Object.entries(PIECE_SETS).map(([key, p]) => React.createElement('option', { key, value: key }, p.name))
+                        )
+                    ),
+                    React.createElement('div', { className: "flex flex-col gap-1 justify-end" },
+                        React.createElement('button', { onClick: showHint, 'aria-label': "Pista", className: "bg-gray-800 border-2 border-magenta-500 text-magenta-500 rounded-md w-10 h-10 flex items-center justify-center hover:bg-magenta-500 hover:text-white transition mx-auto" }, React.createElement('i', { className: "fas fa-search" }))
+                    ),
+                    React.createElement('div', { className: "flex flex-col gap-1 justify-end" },
+                        React.createElement('button', { onClick: toggleSound, 'aria-label': "Activar/desactivar sonido", className: `border-2 rounded-md w-10 h-10 flex items-center justify-center transition mx-auto ${soundEnabled ? 'bg-green-500 border-green-500' : 'bg-red-500 border-red-500'}` }, React.createElement('i', { className: soundEnabled ? "fas fa-volume-up" : "fas fa-volume-off" }))
+                    ),
+                    React.createElement('div', { className: "flex flex-col gap-1 justify-end" },
+                        React.createElement('button', { onClick: () => setGameState('instructions'), 'aria-label': "Reiniciar juego", className: "bg-gray-800 border-2 border-gray-600 rounded-md w-10 h-10 flex items-center justify-center hover:bg-gray-600 transition mx-auto" }, React.createElement('i', { className: "fas fa-sync-alt" }))
+                    )
+                ),
+                React.createElement('div', { className: "grid grid-cols-2 gap-4 text-center p-3 rounded-lg text-black font-bold text-lg", style: { backgroundColor: 'var(--accent-color)', boxShadow: 'inset 0 0 5px rgba(0,0,0,0.5)' } },
+                    React.createElement('div', null, "Puntuación: ", React.createElement('span', { className: "ml-1" }, Math.floor(displayedScore))),
+                    React.createElement('div', null, "Movimientos: ", React.createElement('span', { className: `ml-1 ${movesLeft <= 5 ? 'text-red-600' : 'text-orange-600'}` }, movesLeft))
+                ),
+                React.createElement('div', { className: "bg-gray-800 text-center p-3 rounded-lg", style: { boxShadow: 'inset 0 0 5px rgba(0,0,0,0.5)' } }, "Objetivo: ", React.createElement('strong', { className: "text-orange-500" }, `Alcanza ${TARGET_SCORE} puntos`)),
+                board.length > 0 ? React.createElement(GameBoard, { board, pieces: activePieces, selectedPiece, hintedCells, floatingTexts, onCellClick: handleCellClick }) : React.createElement('div', { className: "w-full max-w-[500px] aspect-square bg-gray-900 flex items-center justify-center rounded-lg" }, "Cargando..."),
+                React.createElement('div', { className: "text-center text-gray-400 h-6" }, isProcessing ? 'Procesando...' : gameState === 'playing' ? 'Intercambia dos piezas para formar 3 o más.' : 'El juego ha terminado.')
+            );
+
+            return React.createElement('div', { className: "bg-gray-800 text-white min-h-screen flex flex-col items-center justify-center p-4" },
+                React.createElement(GameModal, { gameState, score, movesLeft, onButtonClick: initGame }),
+                mainContent,
+                 React.createElement('style', null, `
+                    :root { --accent-color: #10b981; --board-light: #d1d5db; --board-dark: #3b82f6; --hint-color: #ff00ff; }
+                    .text-magenta-500 { color: var(--hint-color); }
+                    .border-magenta-500 { border-color: var(--hint-color); }
+                    .hover\\:bg-magenta-500:hover { background-color: var(--hint-color); }
+                    .ring-magenta-500 { --tw-ring-color: var(--hint-color) }
+                    @keyframes pulse { 50% { opacity: .5; } }
+                    .animate-pulse { animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+                    @keyframes float-up { from { opacity: 1; transform: translate(-50%, 0); } to { opacity: 0; transform: translate(-50%, -60px); } }
+                    .animate-float-up { animation: float-up 1.5s ease-out forwards; }
+                `)
+            );
+        };
+        
+        // --- RENDER APP ---
+        const rootElement = document.getElementById('root');
+        const root = ReactDOM.createRoot(rootElement);
+        root.render(React.createElement(React.StrictMode, null, React.createElement(App)));
+    </script>
+  </body>
+</html>
